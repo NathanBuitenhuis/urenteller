@@ -1,5 +1,5 @@
 /* Bewaart alleen de app zelf (geen gegevens) zodat hij snel opent. */
-const VERSIE = 'urenteller-v10';
+const VERSIE = 'urenteller-v11';
 const BESTANDEN = ['./', 'index.html', 'style.css', 'app.js', 'beheer.js', 'demo.js', 'config.js', 'manifest.webmanifest',
   'icons/logo.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 

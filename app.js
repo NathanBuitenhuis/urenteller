@@ -83,7 +83,7 @@
     if (DEMO) {
       $('demoNamen').innerHTML = window.demoNamen().map((n) => '<button data-naam="' + esc(n) + '">' + esc(n) + '</button>').join('');
     }
-    zetStatus(DEMO ? 'Testversie met voorbeeldpersonen' : '');
+    zetStatus('');
   }
   $('demoNamen').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-naam]'); if (!b) return;
@@ -125,7 +125,7 @@
     data = res; schrijf(OPSLAG_DATA, res);
     $('navBeheer').hidden = !res.beheerder;
     $('kopWie').textContent = res.naam;
-    zetStatus(DEMO ? 'Testversie · gegevens blijven op dit toestel' : '');
+    zetStatus('');
     renderOverzicht(false);
   }
 
