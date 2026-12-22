@@ -6,7 +6,7 @@
 
   function iso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   function dagenTerug(n) { const d = new Date(); d.setDate(d.getDate() - n); return iso(d); }
-  function rond(x) { return Math.round(x * 100) / 100; }
+  function rond(x) { return Math.round(Number((x * 100).toFixed(4))) / 100; }
 
   function start() {
     const personen = [
@@ -51,19 +51,15 @@
 
     switch (req.actie) {
       case 'overzicht': return wacht(overzicht(db, wie));
-      case 'boek': {
-        const uren = Number(req.uren);
-        if (!(uren > 0 && uren <= 24)) return wacht({ ok: false, fout: 'Vul een aantal uren tussen 0 en 24 in.' });
-        if (!/^\d{4}-\d\d-\d\d$/.test(req.datum || '')) return wacht({ ok: false, fout: 'Kies een datum.' });
-        db.boekingen.push({ id: 'b' + Date.now(), persoon: wie.id, datum: req.datum, uren, uurloon: wie.uurloon, bedrag: rond(uren * wie.uurloon), notitie: String(req.notitie || '').slice(0, 120), status: 'ok' });
-        bewaar(db); return wacht(overzicht(db, wie));
-      }
       case 'boekMeer': {
         const regels = Array.isArray(req.regels) ? req.regels : [];
         if (!regels.length || regels.length > 14) return wacht({ ok: false, fout: 'Vul uren in.' });
         for (const x of regels) {
           if (!(Number(x.uren) > 0 && Number(x.uren) <= 24)) return wacht({ ok: false, fout: 'Vul per dag een aantal uren tussen 0 en 24 in.' });
           if (!/^\d{4}-\d\d-\d\d$/.test(x.datum || '')) return wacht({ ok: false, fout: 'Kies een datum.' });
+          if (x.datum > iso(new Date())) return wacht({ ok: false, fout: 'Je kunt geen uren in de toekomst boeken.' });
+          const alDag = db.boekingen.filter((b) => b.persoon === wie.id && b.status === 'ok' && b.datum === x.datum).reduce((s, b) => s + b.uren, 0);
+          if (alDag + Number(x.uren) > 24) return wacht({ ok: false, fout: 'Op ' + x.datum.split('-').reverse().join('-') + ' komen er dan meer dan 24 uur te staan.' });
         }
         regels.forEach((x, i) => db.boekingen.push({ id: 'b' + Date.now() + i, persoon: wie.id, datum: x.datum, uren: Number(x.uren), uurloon: wie.uurloon, bedrag: rond(Number(x.uren) * wie.uurloon), notitie: String(req.notitie || '').slice(0, 120), status: 'ok' }));
         bewaar(db); return wacht(overzicht(db, wie));
@@ -84,6 +80,9 @@
       case 'persoonOpslaan': {
         if (!wie.beheerder) return wacht({ ok: false, fout: 'Alleen voor de beheerder.' });
         const q = req.persoon || {};
+        if (db.personen.some((x) => x.id !== q.id && x.naam.toLowerCase() === String(q.naam).toLowerCase())) return wacht({ ok: false, fout: 'Deze naam bestaat al.' });
+        if (q.id === wie.id && !q.beheerder) return wacht({ ok: false, fout: 'Je kunt je eigen beheerdersrol niet uitzetten.' });
+        if (q.id === wie.id && q.actief === false) return wacht({ ok: false, fout: 'Je kunt jezelf niet op inactief zetten.' });
         let p = q.id ? db.personen.find((x) => x.id === q.id) : null;
         if (!p) { if (!q.pin) return wacht({ ok: false, fout: 'Geef een nieuwe persoon een pincode.' }); p = { id: 'p' + Date.now() }; db.personen.push(p); }
         p.naam = q.naam; p.uurloon = q.uurloon; p.hoofdbedrag = q.hoofdbedrag; p.startsaldo = q.startsaldo; p.beheerder = !!q.beheerder; p.actief = q.actief !== false; p.spaarpot = q.spaarpot !== false;

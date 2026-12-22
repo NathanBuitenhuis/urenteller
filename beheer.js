@@ -25,9 +25,9 @@
   }
   function teken() {
     $('personenLijst').innerHTML = personen.map((p) => {
-      const afgewerkt = (p.startsaldo || 0) + p.verdiend;
+      const afgewerkt = U.rond((p.startsaldo || 0) + p.verdiend);
       const pct = p.hoofdbedrag > 0 ? Math.min(1, afgewerkt / p.hoofdbedrag) : 0;
-      const open = Math.max(0, p.hoofdbedrag - afgewerkt);
+      const open = Math.max(0, U.rond(p.hoofdbedrag - afgewerkt));
       const afgelost = p.hoofdbedrag > 0 && open <= 0;
       const regel = p.spaarpot === false ? 'Spaarpot weggehaald' : afgelost ? 'Helemaal afgelost!' : p.hoofdbedrag > 0
         ? 'Nog open ' + U.euro(open) + ' van ' + U.euro(p.hoofdbedrag)
