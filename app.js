@@ -24,6 +24,7 @@
     return '€ ' + n.toLocaleString('nl-NL', { minimumFractionDigits: cent ? 2 : 0, maximumFractionDigits: cent ? 2 : 0 });
   }
   function euroSlim(x) { return euro(x, Math.round(x) !== Math.round(x * 100) / 100); }
+  function rond(x) { return Math.round(Number((x * 100).toFixed(4))) / 100; }
   function urenTekst(u) { return String(Math.round(u * 100) / 100).replace('.', ','); }
   function iso(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
   function datum(s) { const p = s.split('-').map(Number); return new Date(p[0], p[1] - 1, p[2]); }
@@ -38,21 +39,26 @@
   /* ---------- verbinding ---------- */
   async function api(req) {
     if (DEMO) return window.demoApi(req);
+    // Geen antwoord binnen 45 seconden telt als geen verbinding, anders blijft de knop op "Opslaan…" staan.
+    const stop = new AbortController(); const klok = setTimeout(() => stop.abort(), 45000);
     const r = await fetch(CFG.endpoint, {
-      method: 'POST', body: JSON.stringify(req), redirect: 'follow', credentials: 'omit', referrerPolicy: 'no-referrer',
+      signal: stop.signal, method: 'POST', body: JSON.stringify(req), redirect: 'follow', credentials: 'omit', referrerPolicy: 'no-referrer',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    });
-    if (!r.ok) throw new Error('netwerk');
-    return r.json();
+    }).then((a) => { if (!a.ok) throw new Error('netwerk'); return a.json(); }).finally(() => clearTimeout(klok));
+    return r;
   }
   async function apiMetSleutel(req) {
     const login = lees(OPSLAG_LOGIN);
     req.sleutel = login && login.sleutel;
     const res = await api(req);
+    const nu = lees(OPSLAG_LOGIN);
+    // Intussen uitgelogd (of iemand anders ingelogd)? Dan dit antwoord niet meer gebruiken.
+    if (!nu || nu.sleutel !== req.sleutel) return { ok: false, fout: '' };
+    if (res.ok && res.sleutel) schrijf(OPSLAG_LOGIN, { naam: res.naam, sleutel: res.sleutel });
     if (!res.ok && /opnieuw in/i.test(res.fout || '')) { uitloggen(res.fout); }
     return res;
   }
-  window.UT = { api: apiMetSleutel, $, esc, euro, euroSlim, urenTekst, toast, toonScherm, open: openBlad, dicht: sluitBlad, vonken, iso, datum, maandag, weekNr, MND, isBeheerder: () => !!(data && data.beheerder) };
+  window.UT = { api: apiMetSleutel, $, esc, euro, euroSlim, urenTekst, rond, toast, toonScherm, open: openBlad, dicht: sluitBlad, vonken, iso, datum, maandag, weekNr, MND, isBeheerder: () => !!(data && data.beheerder) };
 
   /* ---------- openingsanimatie ---------- */
   function intro() {
@@ -105,22 +111,25 @@
   }
   $('knopLogin').addEventListener('click', login);
   $('inPin').addEventListener('keydown', (e) => { if (e.key === 'Enter') login(); });
-  function uitloggen(fout) { wis(OPSLAG_LOGIN); wis(OPSLAG_DATA); data = null; toonLogin(fout); }
+  function uitloggen(fout) { wis(OPSLAG_LOGIN); wis(OPSLAG_DATA); data = null; verzoek = null; $('kopWie').textContent = 'Rinaldo van Wijngaarde'; ['blad', 'bladPersoon'].forEach(sluitBlad); toonLogin(fout); }
   $('knopUit').addEventListener('click', () => uitloggen());
 
   async function vernieuw() {
     const login = lees(OPSLAG_LOGIN);
     if (!login || !login.sleutel) return toonLogin();
+    const bezig = $('knopOpslaan').disabled;
     try {
       const res = await apiMetSleutel({ actie: 'overzicht' });
-      if (!res.ok) return;
+      if (!res.ok) { if (res.fout && lees(OPSLAG_LOGIN)) zetStatus(res.fout); return; }
+      if (!bezig && !$('knopOpslaan').disabled) verzoek = null; // je ziet nu wat er echt is opgeslagen
       zetData(res);
-      if (!$('schermLogin').hidden) toonScherm(res.beheerder && !res.persoon.hoofdbedrag ? 'schermBeheer' : 'schermOverzicht');
+      if (!$('schermLogin').hidden) toonScherm(beginScherm(res));
     } catch (e) {
       if (data) zetStatus('Geen verbinding. Je ziet de gegevens van eerder.');
       else zetStatus('Geen verbinding. Probeer het later opnieuw.');
     }
   }
+  function beginScherm(d) { return d.beheerder && !d.persoon.hoofdbedrag ? 'schermBeheer' : 'schermOverzicht'; }
   function zetData(res) {
     data = res; schrijf(OPSLAG_DATA, res);
     $('navBeheer').hidden = !res.beheerder;
@@ -132,10 +141,10 @@
   /* ---------- rekenen ---------- */
   function totalen() {
     const p = data.persoon;
-    const verdiend = data.boekingen.reduce((s, b) => s + Number(b.bedrag), 0);
-    const afgewerkt = Number(p.startsaldo || 0) + verdiend;
+    const verdiend = rond(data.boekingen.reduce((s, b) => s + Number(b.bedrag), 0));
+    const afgewerkt = rond(Number(p.startsaldo || 0) + verdiend);
     const hoofd = Number(p.hoofdbedrag || 0);
-    const open = Math.max(0, hoofd - afgewerkt);
+    const open = Math.max(0, rond(hoofd - afgewerkt));
     const pct = hoofd > 0 ? Math.min(1, afgewerkt / hoofd) : 0;
     return { verdiend, afgewerkt, hoofd, open, pct };
   }
@@ -180,27 +189,30 @@
     requestAnimationFrame(() => { geld.style.transform = niveau(metDoel ? pct : Math.min(1, t.verdiend / 2000)); $('balkPct').style.width = (pct * 100) + '%'; });
 
     $('potLabel').textContent = metDoel ? (t.open > 0 ? 'nog te gaan' : 'helemaal vol!') : 'verdiend';
-    tel('bedragOpen', metDoel ? t.open : t.verdiend, (x) => euro(x));
+    tel('bedragOpen', metDoel ? t.open : t.verdiend, (x) => (x === t.open && x > 0 && x < 1 ? euro(x, true) : euro(x)));
     $('balkPct').parentNode.hidden = !metDoel;
-    $('procent').textContent = metDoel ? Math.floor(pct * 100) + '% in de pot' : t.hoofd > 0 ? (t.open <= 0 ? 'helemaal afgelost' : '') : 'geen hoofdbedrag ingesteld';
+    $('procent').textContent = metDoel ? Math.floor(rond(pct * 100)) + '% in de pot' : t.hoofd > 0 ? (t.open <= 0 ? 'helemaal afgelost' : '') : 'geen hoofdbedrag ingesteld';
     tel('bedragVerdiend', metDoel ? t.afgewerkt : t.verdiend, (x) => euro(x));
-    tel('totaalUren', data.boekingen.reduce((s, b) => s + Number(b.uren), 0), (x) => urenTekst(Math.round(x * 2) / 2) + ' uur');
+    const totUren = rond(data.boekingen.reduce((s, b) => s + Number(b.uren), 0));
+    tel('totaalUren', totUren, (x) => urenTekst(x === totUren ? x : Math.round(x * 2) / 2) + ' uur');
     $('bedragHoofd').textContent = metDoel ? euro(t.hoofd) : '–';
     $('bedragUurloon').textContent = euroSlim(p.uurloon || 0);
     $('knopBoek').hidden = !(p.uurloon > 0);
     $('navBoek').hidden = !(p.uurloon > 0);
     document.querySelector('.hero').classList.toggle('klaar', metDoel && t.open <= 0);
 
-    // voorspelling: gemiddelde van de laatste 4 weken
+    // voorspelling: gemiddelde van de laatste 4 weken (of korter, als de eerste uren pas net geboekt zijn)
+    const eerste = data.boekingen.reduce((s, b) => (!s || b.datum < s ? b.datum : s), '');
+    const sindsEerste = eerste ? Math.ceil((datum(iso(new Date())) - datum(eerste)) / 86400000 / 7) : 1;
     const vier = new Date(); vier.setDate(vier.getDate() - 28);
-    const recent = data.boekingen.filter((b) => datum(b.datum) >= vier).reduce((s, b) => s + Number(b.bedrag), 0) / 4;
+    const recent = data.boekingen.filter((b) => datum(b.datum) >= vier).reduce((s, b) => s + Number(b.bedrag), 0) / Math.min(4, Math.max(1, sindsEerste));
     let v = '';
     if (metDoel && t.open <= 0) v = 'Het hele bedrag is afgewerkt. Top gedaan!';
     else if (metDoel && recent > 0) {
       const weken = Math.ceil(t.open / recent);
       const eind = new Date(); eind.setDate(eind.getDate() + weken * 7);
       v = 'In dit tempo (' + euro(recent) + ' per week) ben je rond <b>' + eind.getDate() + ' ' + MND[eind.getMonth()] + ' ' + eind.getFullYear() + '</b> klaar.';
-    } else if (startsaldoTekst(p)) v = startsaldoTekst(p);
+    } else if (metDoel && startsaldoTekst(p)) v = startsaldoTekst(p);
     $('voorspelling').innerHTML = v;
 
     // deze week
@@ -262,9 +274,10 @@
     b.classList.add('tik'); setTimeout(() => b.classList.remove('tik'), 150);
     const loon = (data && data.persoon.uurloon) || 0;
     $('somUitleg').textContent = urenTekst(uren) + ' × ' + euroSlim(loon);
-    $('somBedrag').textContent = euroSlim(uren * loon);
+    $('somBedrag').textContent = euroSlim(rond(uren * loon));
     document.querySelectorAll('.snel button').forEach((x) => x.classList.toggle('actief', Number(x.dataset.uren) === uren));
   }
+  let verzoek = null; // kenmerk van de boeking die onderweg is; zo telt opnieuw opslaan nooit dubbel
   let modus = 'dag';
   let boekWeek = maandag(new Date());
   function zetModus(m) {
@@ -295,10 +308,10 @@
   }
   function weekSom() {
     const loon = (data && data.persoon.uurloon) || 0;
-    let tot = 0;
-    document.querySelectorAll('#bwDagen input').forEach((x) => { const n = getal(x.value); if (n > 0) tot += n; x.classList.toggle('fout-veld', x.value.trim() !== '' && !(n >= 0 && n <= 24)); });
+    let tot = 0, som = 0;
+    document.querySelectorAll('#bwDagen input').forEach((x) => { const n = getal(x.value); if (n > 0) { tot += n; som += rond(n * loon); } x.classList.toggle('fout-veld', x.value.trim() !== '' && !(n >= 0 && n <= 24)); });
     $('somUitleg').textContent = urenTekst(tot) + ' uur × ' + euroSlim(loon);
-    $('somBedrag').textContent = euroSlim(tot * loon);
+    $('somBedrag').textContent = euroSlim(rond(som));
   }
   $('bwDagen').addEventListener('input', weekSom);
   $('bwTerug').addEventListener('click', () => { boekWeek.setDate(boekWeek.getDate() - 7); tekenWeekInvoer(); });
@@ -324,15 +337,22 @@
         regels = regels.filter((x) => x.uren > 0);
         if (!regels.length) { $('boekFout').hidden = false; $('boekFout').textContent = 'Vul bij minstens één dag uren in.'; return; }
       } else regels = [{ datum: $('inDatum').value, uren }];
-      const res = await apiMetSleutel({ actie: 'boekMeer', regels, notitie: $('inNotitie').value.trim() });
+      if (regels.some((x) => x.datum > iso(new Date()))) { $('boekFout').hidden = false; $('boekFout').textContent = 'Je kunt geen uren in de toekomst boeken.'; return; }
+      const notitie = $('inNotitie').value.trim(); const inhoud = JSON.stringify([regels, notitie]);
+      if (!verzoek || verzoek.inhoud !== inhoud) verzoek = { inhoud, id: Date.now().toString(36) + Math.random().toString(36).slice(2, 12) + 'x' };
+      const res = await apiMetSleutel({ actie: 'boekMeer', regels, notitie, verzoek: verzoek.id });
+      if (!lees(OPSLAG_LOGIN)) return;
       if (!res.ok) { $('boekFout').hidden = false; $('boekFout').textContent = res.fout; return; }
-      const bedrag = regels.reduce((s, x) => s + x.uren, 0) * data.persoon.uurloon;
+      verzoek = null;
+      const bedrag = rond(regels.reduce((s, x) => s + rond(x.uren * data.persoon.uurloon), 0));
+      const metPot = !$('pot').hidden; const sleutel = lees(OPSLAG_LOGIN).sleutel;
       sluitBlad('blad');
       window.scrollTo({ top: 0, behavior: 'auto' });
-      toast('+' + euroSlim(bedrag) + ' gaat in de pot');
-      if (RUSTIG) { zetData(res); return; }
+      toast('+' + euroSlim(bedrag) + (metPot ? ' gaat in de pot' : ' geboekt'));
+      if (RUSTIG || !metPot) { zetData(res); return; }
       munten();
       setTimeout(() => {
+        const nu = lees(OPSLAG_LOGIN); if (!nu || nu.sleutel !== sleutel) return;
         zetData(res);
         if (totalen().open <= 0 && totalen().hoofd > 0) setTimeout(() => vonken(120), 900);
       }, 1100);
@@ -343,6 +363,7 @@
 
   /* ---------- feestelijke effecten ---------- */
   function toast(t) {
+    if (!t) return;
     const el = $('toast'); el.hidden = true; el.textContent = t;
     void el.offsetWidth; el.hidden = false;
     clearTimeout(toast.t); toast.t = setTimeout(() => { el.hidden = true; }, 2700);
@@ -387,8 +408,11 @@
   /* ---------- start ---------- */
   intro();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  // Nog ingelogd uit de testversie? Dat telt niet in de echte versie.
+  const vorige = lees(OPSLAG_LOGIN);
+  if (vorige && (DEMO !== /^demo:/.test(vorige.sleutel || ''))) { wis(OPSLAG_LOGIN); wis(OPSLAG_DATA); }
   const bewaard = lees(OPSLAG_DATA);
-  if (lees(OPSLAG_LOGIN) && bewaard) { zetData(bewaard); toonScherm('schermOverzicht'); }
+  if (lees(OPSLAG_LOGIN) && bewaard) { zetData(bewaard); toonScherm(beginScherm(bewaard)); }
   vernieuw();
   document.addEventListener('visibilitychange', () => { if (!document.hidden && data) vernieuw(); });
 })();
